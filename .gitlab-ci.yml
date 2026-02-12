@@ -1,0 +1,173 @@
+stages:
+  - security
+  - test
+  - build
+  - deploy
+
+# Security scanning job that validates the API for vulnerabilities
+security:scan:
+  stage: security
+  image: node:18
+  script:
+    - npm install
+    - echo "Starting security vulnerability scan..."
+    - |
+      # Check for common security vulnerabilities in code
+      if grep -r "eval(" app.js orders.js 2>/dev/null; then
+        echo "❌ SECURITY FAILURE: eval() function detected - potential code injection"
+        exit 1
+      fi
+    - |
+      if grep -r "exec\|spawn" app.js orders.js 2>/dev/null | grep -v "# \|require"; then
+        echo "❌ SECURITY FAILURE: Dangerous shell execution functions detected"
+        exit 1
+      fi
+    - |
+      # Verify security middleware is present in app.js
+      if ! grep -q "securityCheck\|SQL\|script\|injection" app.js; then
+        echo "❌ SECURITY FAILURE: Security middleware not properly implemented"
+        exit 1
+      fi
+    - echo "✓ Code security checks passed"
+    - npm test
+    - echo "✓ All unit tests passed"
+  artifacts:
+    reports:
+      junit: test-results.xml
+    paths:
+      - node_modules/
+    expire_in: 1 day
+  only:
+    - main
+    - merge_requests
+
+# SAST (Static Application Security Testing) - API validation
+security:api:
+  stage: security
+  image: node:18
+  services:
+    - name: ${CI_REGISTRY_IMAGE}:latest
+      alias: restaurant-app
+  script:
+    - npm install
+    - echo "Starting API security validation..."
+    - |
+      # Start the application in background
+      npm start &
+      APP_PID=$!
+      sleep 3
+    - |
+      # Test 1: SQL Injection attempt should be rejected
+      RESPONSE=$(curl -X POST http://localhost:3001/api/orders \
+        -H "Content-Type: application/json" \
+        -d '{"customerName":"test'"'"' DROP TABLE orders--","items":["item1"],"totalPrice":10}' 2>/dev/null)
+      
+      if echo "$RESPONSE" | grep -q '"rejected":true'; then
+        echo "✓ SQL Injection attempt correctly blocked"
+      else
+        echo "❌ SECURITY FAILURE: SQL Injection not blocked"
+        exit 1
+      fi
+    - |
+      # Test 2: Script Injection attempt should be rejected
+      RESPONSE=$(curl -X POST http://localhost:3001/api/orders \
+        -H "Content-Type: application/json" \
+        -d '{"customerName":"<script>alert(1)</script>","items":["item1"],"totalPrice":10}' 2>/dev/null)
+      
+      if echo "$RESPONSE" | grep -q '"rejected":true'; then
+        echo "✓ Script Injection attempt correctly blocked"
+      else
+        echo "❌ SECURITY FAILURE: Script Injection not blocked"
+        exit 1
+      fi
+    - |
+      # Test 3: Command Injection attempt should be rejected
+      RESPONSE=$(curl -X POST http://localhost:3001/api/orders \
+        -H "Content-Type: application/json" \
+        -d '{"customerName":"test; rm -rf /","items":["item1"],"totalPrice":10}' 2>/dev/null)
+      
+      if echo "$RESPONSE" | grep -q '"rejected":true'; then
+        echo "✓ Command Injection attempt correctly blocked"
+      else
+        echo "❌ SECURITY FAILURE: Command Injection not blocked"
+        exit 1
+      fi
+    - |
+      # Test 4: Valid request should be accepted
+      RESPONSE=$(curl -X POST http://localhost:3001/api/orders \
+        -H "Content-Type: application/json" \
+        -d '{"customerName":"John Doe","items":["Pizza"],"totalPrice":25.50}' 2>/dev/null)
+      
+      if echo "$RESPONSE" | grep -q '"success":true'; then
+        echo "✓ Valid request accepted"
+      else
+        echo "❌ SECURITY FAILURE: Valid request rejected"
+        exit 1
+      fi
+    - |
+      # Test 5: Invalid price validation
+      RESPONSE=$(curl -X POST http://localhost:3001/api/orders \
+        -H "Content-Type: application/json" \
+        -d '{"customerName":"Jane","items":["Burger"],"totalPrice":-10}' 2>/dev/null)
+      
+      if echo "$RESPONSE" | grep -q '"rejected":true'; then
+        echo "✓ Invalid price correctly rejected"
+      else
+        echo "❌ SECURITY FAILURE: Invalid price not rejected"
+        exit 1
+      fi
+    - |
+      # Stop the application
+      kill $APP_PID 2>/dev/null || true
+    - echo "✓ All API security tests passed"
+  allow_failure: false
+  only:
+    - main
+    - merge_requests
+
+test:
+  stage: test
+  image: node:18
+  script:
+    - npm install
+    - npm test
+  artifacts:
+    reports:
+      junit: test-results.xml
+    paths:
+      - node_modules/
+      - test-results.json
+    expire_in: 1 day
+  only:
+    - main
+    - merge_requests
+
+build:
+  stage: build
+  image: node:18
+  script:
+    - npm install --production
+    - echo "Build completed successfully"
+  artifacts:
+    paths:
+      - node_modules/
+      - app.js
+      - orders.js
+      - security-check.js
+      - public/
+    expire_in: 1 day
+  only:
+    - main
+
+deploy:
+  stage: deploy
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  script:
+    - echo "Deploying restaurant order management application..."
+    - docker build -t restaurant-app:$CI_COMMIT_SHA .
+    - docker run -d -p 3001:3001 --name restaurant-app-$CI_COMMIT_SHORT_SHA restaurant-app:$CI_COMMIT_SHA
+    - echo "Application deployed successfully on port 3001"
+  only:
+    - main

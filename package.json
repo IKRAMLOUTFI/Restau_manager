@@ -1,0 +1,17 @@
+{
+  "name": "restaurant-app",
+  "version": "1.0.0",
+  "description": "A simple restaurant orders management application",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "jest",
+    "security": "node security-check.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  },
+  "devDependencies": {
+    "jest": "^29.5.0"
+  }
+}
